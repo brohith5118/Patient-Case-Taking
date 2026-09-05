@@ -336,7 +336,9 @@ function initClinicalState(p) {
       queue: [],
       currentQuestion: null,
       checklistSelection: [],
-      draft: ''
+      draft: '',
+      voiceChatEnabled: false,
+      voiceChatPromptSpoken: ''
     },
 
     answers: {
@@ -526,7 +528,6 @@ function renderRoleSelect() {
         </div>
         <div class="role-hero">
           <div>
-            <div class="dashboard-eyebrow">Prototype for SIH 2025</div>
             <h1>Welcome to CareLink</h1>
             <p>Bridging the gap between patients and healthcare with structured history, reports, and consultation workflows.</p>
           </div>
@@ -648,6 +649,10 @@ function renderPatientShell() {
   else if (state.route === 'patientConsult') body = renderPatientConsultFlow(p);
 
   app.innerHTML = renderAppShell({ role: 'Patient', person: p, tabs, body });
+
+  if (state.route === 'patientConsult' && currentClinicalStepKey() === 'chat') {
+    syncVoiceChat();
+  }
 }
 
 function switchPatientTab(tab) {
@@ -1178,6 +1183,12 @@ function renderClinicalChatStep() {
   `).join('');
 
   let controlHtml = '';
+  const currentPrompt = chat.currentQuestion ? chat.currentQuestion.prompt : chat.log.slice().reverse().find(m => m.role === 'ai')?.text;
+  const speechControls = currentPrompt ? `
+    <div class="speech-controls">
+      <button class="btn secondary speech-button" onclick="toggleVoiceChat()">${chat.voiceChatEnabled ? 'Disable Voice Chat' : 'Enable Voice Chat'}</button>
+    </div>
+  ` : '';
 
   if (chat.stage === 'chiefComplaint' || (chat.stage === 'followups' && chat.currentQuestion && chat.currentQuestion.type === 'text')) {
     controlHtml = `
@@ -1187,7 +1198,6 @@ function renderClinicalChatStep() {
         <button class="btn voice-button" onclick="toggleVoiceInput('chatInput', handleChatSend)" title="Speak your answer">🎙</button>
         <button class="btn" onclick="handleChatSend()">Send</button>
       </div>
-      <div id="voiceStatus" class="hint" style="display:none;"></div>
     `;
   } else if (chat.stage === 'followups' && chat.currentQuestion) {
     const q = chat.currentQuestion;
@@ -1228,7 +1238,9 @@ function renderClinicalChatStep() {
       ${renderRedFlagBanner()}
 
       <div class="chat-window" id="chatWindow">${logHtml}</div>
+      ${speechControls}
       ${controlHtml}
+      <div id="voiceStatus" class="hint" style="display:none;"></div>
 
       <div class="hint">This assistant only collects information — it does not diagnose or give medical advice.</div>
 
@@ -1930,6 +1942,75 @@ let recognition = null;
 let isListening = false;
 let voiceActiveInputId = null;
 let voiceAutoSubmit = null;
+let isSpeaking = false;
+let voiceChatStartTimer = null;
+
+function speakText(text, onComplete) {
+  if (!('speechSynthesis' in window)) {
+    showVoiceStatus('Text-to-speech is not supported in this browser.');
+    return;
+  }
+
+  stopSpeaking();
+  const utterance = new SpeechSynthesisUtterance(String(text || ''));
+  utterance.lang = 'en-IN';
+  utterance.rate = 0.95;
+  utterance.pitch = 1;
+  utterance.onstart = function () {
+    isSpeaking = true;
+    showVoiceStatus('Reading question aloud...');
+  };
+  utterance.onend = function () {
+    isSpeaking = false;
+    showVoiceStatus('Finished reading question.');
+    if (onComplete) onComplete();
+  };
+  utterance.onerror = function () {
+    isSpeaking = false;
+    showVoiceStatus('Text-to-speech could not read the question.');
+  };
+  window.speechSynthesis.speak(utterance);
+}
+
+function stopSpeaking() {
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  isSpeaking = false;
+}
+
+function toggleVoiceChat() {
+  const chat = state.clinical && state.clinical.chat;
+  if (!chat) return;
+
+  chat.voiceChatEnabled = !chat.voiceChatEnabled;
+  if (!chat.voiceChatEnabled) {
+    stopSpeaking();
+    if (voiceChatStartTimer) clearTimeout(voiceChatStartTimer);
+    if (isListening && recognition) recognition.stop();
+    render();
+    return;
+  }
+
+  render();
+}
+
+function syncVoiceChat() {
+  const chat = state.clinical && state.clinical.chat;
+  if (!chat || !chat.voiceChatEnabled) return;
+
+  const prompt = chat.currentQuestion ? chat.currentQuestion.prompt : chat.log.slice().reverse().find(m => m.role === 'ai')?.text;
+  if (!prompt || chat.voiceChatPromptSpoken === prompt || isSpeaking) return;
+
+  chat.voiceChatPromptSpoken = prompt;
+  speakText(prompt, function () {
+    if (!chat.voiceChatEnabled || !state.clinical || state.clinical.chat !== chat) return;
+    if (chat.stage === 'chiefComplaint' || (chat.stage === 'followups' && chat.currentQuestion && chat.currentQuestion.type === 'text')) {
+      voiceChatStartTimer = setTimeout(() => {
+        voiceChatStartTimer = null;
+        if (chat.voiceChatEnabled && !isListening) toggleVoiceInput('chatInput', handleChatSend);
+      }, 200);
+    }
+  });
+}
 
 function initializeSpeechRecognition() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -2006,6 +2087,8 @@ function toggleVoiceInput(inputId, autoSubmitFn) {
     recognition.stop();
     return;
   }
+
+  stopSpeaking();
 
   try {
     recognition.start();

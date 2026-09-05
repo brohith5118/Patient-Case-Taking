@@ -156,6 +156,17 @@ ul.plain li:last-child{border-bottom:none;}
   min-width: 48px;
 }
 
+.speech-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.speech-button {
+  font-size: .85rem;
+}
+
 .voice-button.recording {
   animation: voicePulse 1s infinite;
 }
